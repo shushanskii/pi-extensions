@@ -30,6 +30,8 @@
  * answer is the answer.
  *
  * Config: ~/.pi/agent/tts.json, same directory and plaintext convention as stt.json.
+ * `summaryPayload` holds extra request-body fields for the summary call only — on halogen,
+ * `{"thinking_budget_tokens": 64}` — see `summarize()` for why it cannot come from pi.
  * Switching: `/speak on` and `/speak off`, or alt+v anywhere; a bare `/speak` only
  * prints what is in force. Nothing is spoken in print/JSON mode — those runs
  * are piped, and a voice on a pipe is a bug report.
@@ -56,6 +58,7 @@ interface Config {
 	maxChars: number;
 	player: string | null;
 	summaryPrompt: string;
+	summaryPayload: Record<string, unknown>;
 }
 
 /** A per-call override of the configured voice and manner; empty means "use tts.json". */
@@ -79,6 +82,7 @@ const DEFAULTS: Config = {
 	summaryPrompt:
 		"Ты произносишь итог вслух. Одно предложение по-русски: что сделано и что теперь. " +
 		"Никаких путей, имён файлов, кода, ссылок и списков — это не выговорить. Без кавычек и markdown.",
+	summaryPayload: {},
 };
 
 const CONFIG_PATH = join(process.env.HOME ?? "", ".pi", "agent", "tts.json");
@@ -116,6 +120,17 @@ function loadConfig(): Config {
 	} catch {
 		return { ...DEFAULTS };
 	}
+}
+
+/**
+ * The request body with `extra` merged over it, or undefined (keep the body as it is)
+ * when there is nothing to add or the body is not an object.
+ */
+function withSummaryPayload(payload: unknown, extra: Record<string, unknown>): unknown {
+	if (!isRecord(payload) || Object.keys(extra).length === 0) {
+		return undefined;
+	}
+	return { ...payload, ...extra };
 }
 
 /**
@@ -306,12 +321,23 @@ export default function (pi: ExtensionAPI) {
 			// and a zero reasoning budget are rejected. At 160 tokens the model used
 			// the whole budget on reasoning, returned empty content with
 			// `finish_reason: "length"`, and `spoken || text` spoke the full answer.
-			// Direct measurements with the same request: 160 tokens produced 160
-			// reasoning tokens and no answer; 600 tokens produced 210 tokens in 1.8 s
-			// with a normal sentence; a 32-token reasoning budget produced 110 tokens
-			// in 1.4 s with a normal sentence. A model that can disable reasoning
-			// stops on its own, while an always-reasoning model needs room for both.
-			{ maxTokens: 600, temperature: 0.2 },
+			//
+			// 600 is a ceiling, not a cure. On a real 900-character answer the same
+			// model reasoned for 527–575 of the 600 tokens and took 5 s, so some
+			// summaries still came back empty and the whole answer was spoken. What
+			// bounds the reasoning is a budget, and pi cannot send one here: it adds
+			// the budget field only together with a reasoning level, and a model that
+			// declares the field gets `max` clamped to `high`'s budget for the whole
+			// session. So the budget arrives as `summaryPayload` in tts.json, merged
+			// into this one request body. Measured on that answer with
+			// `thinking_budget_tokens`: 64 gave 127 tokens in 1.6 s, 128 gave 197 in
+			// 2.3 s, both one good sentence. Empty by default, because the field is
+			// server-specific and a strict API (OpenAI) refuses unknown parameters.
+			{
+				maxTokens: 600,
+				temperature: 0.2,
+				onPayload: (payload) => withSummaryPayload(payload, cfg.summaryPayload),
+			},
 		);
 		const msg = await stream.result();
 		const spoken = textOf(msg.content ?? [])
