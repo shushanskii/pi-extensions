@@ -33,6 +33,8 @@
  * and alt+s arrived as "ß" — a key the listener rightly took for typing.
  *
  * Config: ~/.pi/agent/next-prompt.json (optional; every key has a default below).
+ * `payload` holds extra request-body fields for the guess — on halogen,
+ * `{"thinking_budget_tokens": 64}` with `maxTokens: 400` — see `guess()` for why.
  * Toggle: /suggest on | off | reload, or /suggest for the state. Interactive mode only.
  */
 
@@ -49,6 +51,8 @@ interface Config {
 	userChars: number;
 	maxTokens: number;
 	prompt: string;
+	/** Extra request-body fields for the guess alone; see `guess()` for why they exist. */
+	payload: Record<string, unknown>;
 }
 
 const DEFAULTS: Config = {
@@ -62,6 +66,7 @@ const DEFAULTS: Config = {
 		"would send: short, concrete, in the same language as the user's message, written as the " +
 		"user (imperative or a question), not as the agent. One line. No quotes, no markdown, no " +
 		"preamble. If the answer asks the user a question, the next message is the user's answer.",
+	payload: {},
 };
 
 const CONFIG_PATH = join(process.env.HOME ?? "", ".pi", "agent", "next-prompt.json");
@@ -131,6 +136,17 @@ function textOf(content: unknown): string {
 
 // pi's message and session-entry unions carry far more than the two fields read here, so the
 // walks below take `unknown` and check what they touch instead of asserting a shape.
+/**
+ * The request body with `extra` merged over it, or undefined (keep the body as it is)
+ * when there is nothing to add or the body is not an object.
+ */
+function withPayload(payload: unknown, extra: Record<string, unknown>): unknown {
+	if (!isRecord(payload) || Object.keys(extra).length === 0) {
+		return undefined;
+	}
+	return { ...payload, ...extra };
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null;
 }
@@ -298,7 +314,26 @@ export default function (pi: ExtensionAPI) {
 				{ systemPrompt: cfg.prompt, messages: [{ role: "user", content: excerpt, timestamp: Date.now() }] },
 				// Thinking off and a short cap: the guess has to arrive before the user
 				// starts typing, and every second here is a second the queue is busy.
-				{ maxTokens: cfg.maxTokens, temperature: GUESS_TEMPERATURE, reasoning: REASONING_OFF, signal: ac.signal },
+				//
+				// Off is a request, not a guarantee. A model that always reasons (NemoChonk
+				// Nano on halogen) has no off level: with `off: null` in its thinkingLevelMap
+				// pi sends the nearest level, `low`, and with `off: "none"` the server answers
+				// 400. Either way the 80 tokens went to reasoning and the guess came back
+				// empty with `finish_reason: "length"` — silence, by the catch below. pi
+				// sends a thinking budget only with a level, and declaring the budget field
+				// on the model clamps `max` to `high`'s budget for the whole session, so the
+				// budget arrives as `payload` from next-prompt.json, merged into this one
+				// request. Measured on a real answer: 80 tokens, `low` — empty, 1.3 s;
+				// `{"thinking_budget_tokens": 64}` with maxTokens 400 — 96 tokens, 1.6 s, one
+				// line. Empty by default: the field is server-specific, and a strict API
+				// (OpenAI) refuses unknown parameters.
+				{
+					maxTokens: cfg.maxTokens,
+					temperature: GUESS_TEMPERATURE,
+					reasoning: REASONING_OFF,
+					signal: ac.signal,
+					onPayload: (body) => withPayload(body, cfg.payload),
+				},
 			);
 			const msg = await stream.result();
 			if (mine !== generation || ac.signal.aborted) {

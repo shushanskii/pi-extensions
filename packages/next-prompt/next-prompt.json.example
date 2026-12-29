@@ -2,5 +2,6 @@
   "enabled": true,
   "answerChars": 4000,
   "userChars": 1500,
-  "maxTokens": 80
+  "maxTokens": 400,
+  "payload": { "thinking_budget_tokens": 64 }
 }
