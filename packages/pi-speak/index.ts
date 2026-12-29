@@ -301,7 +301,17 @@ export default function (pi: ExtensionAPI) {
 			// has no "off" to pass, and pi's own summarizer sends the session level
 			// only when it is not off (compaction.js), so an absent option is the only
 			// way to say no thinking. rewrite-compact does the same.
-			{ maxTokens: 160, temperature: 0.2 },
+			// The budget must also cover reasoning. On halogen's always-reasoning
+			// model, `enable_thinking: false` is ignored, `reasoning_effort: "none"`
+			// and a zero reasoning budget are rejected. At 160 tokens the model used
+			// the whole budget on reasoning, returned empty content with
+			// `finish_reason: "length"`, and `spoken || text` spoke the full answer.
+			// Direct measurements with the same request: 160 tokens produced 160
+			// reasoning tokens and no answer; 600 tokens produced 210 tokens in 1.8 s
+			// with a normal sentence; a 32-token reasoning budget produced 110 tokens
+			// in 1.4 s with a normal sentence. A model that can disable reasoning
+			// stops on its own, while an always-reasoning model needs room for both.
+			{ maxTokens: 600, temperature: 0.2 },
 		);
 		const msg = await stream.result();
 		const spoken = textOf(msg.content ?? [])
